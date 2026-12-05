@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#dcdae3">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ピタブロ">
+<title>ピタブロ - ブロックパズル</title>
+<style>
+  :root {
+    --cell: max(26px, min(64px, calc((min(100vw, 600px) - 67px) / 8), calc((100vh - 207px) / 11.6)));
+    --gap: 3px;
+    --bg: #dcdae3;
+    --ink: #3d2f4f;
+    --board: #3d2f4f;
+    --empty: #514366;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: radial-gradient(circle at 20% 0%, #ebe8f0 0, var(--bg) 50%), var(--bg);
+    color: var(--ink);
+    font-family: "Hiragino Maru Gothic ProN", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  header {
+    width: calc(var(--cell) * 8 + var(--gap) * 9 + 20px);
+    display: flex; justify-content: space-between; align-items: flex-end;
+    padding: 18px 4px 10px;
+  }
+  .title { font-size: 22px; font-weight: 800; letter-spacing: .04em; }
+  .title span { color: #ff7a59; }
+  .best { font-size: 13px; opacity: .7; text-align: right; }
+  .best b { font-size: 16px; }
+  #score {
+    font-size: 44px; font-weight: 800; line-height: 1; margin-bottom: 10px;
+    transition: transform .15s;
+  }
+  #score.bump { transform: scale(1.15); }
+  #board-wrap { position: relative; }
+  #board {
+    display: grid;
+    grid-template-columns: repeat(8, var(--cell));
+    gap: var(--gap); padding: calc(var(--gap) + 7px);
+    background: var(--board); border-radius: 18px;
+    box-shadow: 0 10px 0 #2a2038, 0 18px 30px rgba(61,47,79,.25);
+  }
+  .cell {
+    width: var(--cell); height: var(--cell); border-radius: 8px;
+    background: var(--empty);
+  }
+  .block {
+    border-radius: 8px;
+    background: var(--c);
+    box-shadow: inset 0 -5px 0 rgba(0,0,0,.18), inset 0 3px 0 rgba(255,255,255,.35);
+  }
+  .cell.ghost { background: var(--c); opacity: .45; }
+  .cell.will-clear { filter: brightness(1.35); box-shadow: 0 0 0 2px #fff inset; }
+  .cell.clearing { animation: pop .35s ease-out forwards; }
+  @keyframes pop {
+    0% { transform: scale(1); }
+    40% { transform: scale(1.15); filter: brightness(1.8); }
+    100% { transform: scale(0); opacity: 0; }
+  }
+  #tray {
+    margin-top: 26px;
+    width: calc(var(--cell) * 8 + var(--gap) * 9 + 20px);
+    height: calc(var(--cell) * 3.2);
+    display: grid; grid-template-columns: repeat(3, 1fr); align-items: center; justify-items: center;
+  }
+  .slot { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  .piece { display: grid; gap: 2px; cursor: grab; touch-action: none; transition: opacity .2s; }
+  .piece .pc { width: calc(var(--cell) * .55); height: calc(var(--cell) * .55); }
+  .piece .pc.block { border-radius: 5px; }
+  .piece.dragging-src { opacity: .15; }
+  .piece.unusable { opacity: .75; filter: grayscale(1) brightness(.7); }
+  #float {
+    position: fixed; left: 0; top: 0; pointer-events: none; z-index: 10;
+    display: grid; gap: var(--gap);
+  }
+  #float .pc { width: var(--cell); height: var(--cell); }
+  #float .pc.block { filter: drop-shadow(0 6px 6px rgba(0,0,0,.25)); }
+  .popup {
+    position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%);
+    font-size: 34px; font-weight: 900; color: #fff; pointer-events: none; white-space: nowrap;
+    text-shadow: 0 3px 0 #ff7a59, 0 6px 12px rgba(0,0,0,.3);
+    animation: rise 1s ease-out forwards; z-index: 5;
+  }
+  .popup small { display: block; font-size: 20px; text-align: center; }
+  @keyframes rise {
+    0% { opacity: 0; transform: translate(-50%, -30%) scale(.6); }
+    20% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); }
+    100% { opacity: 0; transform: translate(-50%, -110%) scale(1); }
+  }
+  #over {
+    position: fixed; inset: 0; background: rgba(61,47,79,.6); z-index: 20;
+    display: none; align-items: center; justify-content: center;
+  }
+  #over.show { display: flex; }
+  .dialog {
+    background: #fff8ef; border-radius: 24px; padding: 28px 36px; text-align: center;
+    box-shadow: 0 10px 0 #e8d2b8; animation: rise-in .3s ease-out;
+  }
+  @keyframes rise-in { from { transform: scale(.8); opacity: 0; } }
+  .dialog h2 { font-size: 26px; margin-bottom: 8px; }
+  .dialog .final { font-size: 52px; font-weight: 900; color: #ff7a59; }
+  .dialog .newbest { color: #e0a100; font-weight: 800; min-height: 1.4em; }
+  button {
+    font: inherit; font-weight: 800; font-size: 18px; border: 0; cursor: pointer;
+    background: #ff7a59; color: #fff; padding: 12px 34px; border-radius: 999px; margin-top: 14px;
+    box-shadow: 0 5px 0 #d65a3c;
+  }
+  button:active { transform: translateY(3px); box-shadow: 0 2px 0 #d65a3c; }
+  .restart-mini {
+    font-size: 12px; padding: 6px 14px; margin: 0 0 0 8px; box-shadow: 0 3px 0 #d65a3c;
+    vertical-align: middle;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title">ピタ<span>ブロ</span></div>
+    <div class="best">ベスト <b id="best">0</b><button class="restart-mini" id="restartMini">やりなおす</button></div>
+  </header>
+  <div id="score">0</div>
+  <div id="board-wrap"><div id="board"></div></div>
+  <div id="tray"><div class="slot"></div><div class="slot"></div><div class="slot"></div></div>
+  <div id="float"></div>
+  <div id="over">
+    <div class="dialog">
+      <h2>もう おけない！</h2>
+      <div>スコア</div>
+      <div class="final" id="final">0</div>
+      <div class="newbest" id="newbest"></div>
+      <button id="retry">もういっかい</button>
+    </div>
+  </div>
+
+<script>
+'use strict';
+const N = 8;
+const COLORS = ['#ff7a59', '#f5b301', '#5cc98a', '#4bb3fd', '#a77bf3', '#ff6fa8', '#2ec4b6'];
+
+// [row, col] の配列で形を表す
+const SHAPES = [
+  [[0,0]],
+  [[0,0],[0,1]], [[0,0],[1,0]],
+  [[0,0],[0,1],[0,2]], [[0,0],[1,0],[2,0]],
+  [[0,0],[0,1],[0,2],[0,3]], [[0,0],[1,0],[2,0],[3,0]],
+  [[0,0],[0,1],[0,2],[0,3],[0,4]], [[0,0],[1,0],[2,0],[3,0],[4,0]],
+  [[0,0],[0,1],[1,0],[1,1]],
+  [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2],[2,0],[2,1],[2,2]],
+  [[0,0],[0,1],[0,2],[1,0],[1,1],[1,2]], [[0,0],[0,1],[1,0],[1,1],[2,0],[2,1]],
+  [[0,0],[1,0],[1,1]], [[0,1],[1,0],[1,1]], [[0,0],[0,1],[1,0]], [[0,0],[0,1],[1,1]],
+  [[0,0],[1,0],[2,0],[2,1]], [[0,1],[1,1],[2,1],[2,0]], [[0,0],[0,1],[1,1],[2,1]], [[0,0],[0,1],[1,0],[2,0]],
+  [[0,0],[0,1],[0,2],[1,0]], [[0,0],[0,1],[0,2],[1,2]], [[0,0],[1,0],[1,1],[1,2]], [[0,2],[1,0],[1,1],[1,2]],
+  [[0,0],[0,1],[0,2],[1,1]], [[1,0],[1,1],[1,2],[0,1]], [[0,0],[1,0],[2,0],[1,1]], [[0,1],[1,1],[2,1],[1,0]],
+  [[0,0],[0,1],[1,1],[1,2]], [[0,1],[0,2],[1,0],[1,1]], [[0,0],[1,0],[1,1],[2,1]], [[0,1],[1,1],[1,0],[2,0]],
+  [[0,0],[0,1],[0,2],[1,0],[2,0]], [[0,0],[0,1],[0,2],[1,2],[2,2]], [[0,0],[1,0],[2,0],[2,1],[2,2]], [[0,2],[1,2],[2,2],[2,1],[2,0]],
+];
+
+const boardEl = document.getElementById('board');
+const slots = [...document.querySelectorAll('.slot')];
+const floatEl = document.getElementById('float');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+
+let grid, pieces, score, best, combo, movesSinceClear, cells = [];
+best = Number(localStorage.getItem('pitablo-best') || 0);
+
+// ---------- 盤面 ----------
+function buildBoard() {
+  boardEl.innerHTML = '';
+  cells = [];
+  for (let r = 0; r < N; r++) {
+    cells.push([]);
+    for (let c = 0; c < N; c++) {
+      const d = document.createElement('div');
+      d.className = 'cell';
+      boardEl.appendChild(d);
+      cells[r].push(d);
+    }
+  }
+}
+
+function renderBoard() {
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const d = cells[r][c];
+    d.className = 'cell';
+    if (grid[r][c]) { d.classList.add('block'); d.style.setProperty('--c', grid[r][c]); }
+    else d.style.removeProperty('--c');
+  }
+}
+
+function canPlace(shape, r0, c0) {
+  return shape.every(([r, c]) => {
+    const R = r0 + r, C = c0 + c;
+    return R >= 0 && R < N && C >= 0 && C < N && !grid[R][C];
+  });
+}
+function fitsAnywhere(shape) {
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (canPlace(shape, r, c)) return true;
+  return false;
+}
+
+// 置いたら消える行・列を求める（盤面は変更しない）
+function linesAfter(shape, r0, c0) {
+  const filled = (R, C) => grid[R][C] || shape.some(([r, c]) => r0 + r === R && c0 + c === C);
+  const rows = [], cols = [];
+  for (let i = 0; i < N; i++) {
+    let rf = true, cf = true;
+    for (let j = 0; j < N; j++) { if (!filled(i, j)) rf = false; if (!filled(j, i)) cf = false; }
+    if (rf) rows.push(i);
+    if (cf) cols.push(i);
+  }
+  return { rows, cols };
+}
+
+// ---------- ピース ----------
+function randomPiece() {
+  const shape = SHAPES[Math.floor(Math.random() * SHAPES.length)];
+  return { shape, color: COLORS[Math.floor(Math.random() * COLORS.length)] };
+}
+function newSet() {
+  // できるだけ「少なくとも1つは置ける」組を配る
+  for (let t = 0; t < 30; t++) {
+    const set = [randomPiece(), randomPiece(), randomPiece()];
+    if (set.some(p => fitsAnywhere(p.shape))) return set;
+  }
+  return [randomPiece(), randomPiece(), randomPiece()];
+}
+
+function shapeSize(shape) {
+  return { h: Math.max(...shape.map(s => s[0])) + 1, w: Math.max(...shape.map(s => s[1])) + 1 };
+}
+function shapeGrid(el, piece) {
+  const { h, w } = shapeSize(piece.shape);
+  el.innerHTML = '';
+  el.style.gridTemplateColumns = `repeat(${w}, auto)`;
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) {
+    const d = document.createElement('div');
+    d.className = 'pc';
+    if (piece.shape.some(s => s[0] === r && s[1] === c)) { d.classList.add('block'); d.style.setProperty('--c', piece.color); }
+    el.appendChild(d);
+  }
+}
+
+function renderTray() {
+  slots.forEach((slot, i) => {
+    slot.innerHTML = '';
+    const p = pieces[i];
+    if (!p) return;
+    const el = document.createElement('div');
+    el.className = 'piece';
+    if (!fitsAnywhere(p.shape)) el.classList.add('unusable');
+    shapeGrid(el, p);
+    el.addEventListener('pointerdown', e => startDrag(e, i, el));
+    slot.appendChild(el);
+  });
+}
+
+// ---------- ドラッグ ----------
+let drag = null;
+
+function startDrag(e, idx, srcEl) {
+  if (drag) return;
+  e.preventDefault();
+  const piece = pieces[idx];
+  shapeGrid(floatEl, piece);
+  floatEl.style.display = 'grid';
+  const { h, w } = shapeSize(piece.shape);
+  const cell = cells[0][0].getBoundingClientRect().width;
+  const gap = 3;
+  const pw = w * cell + (w - 1) * gap, ph = h * cell + (h - 1) * gap;
+  // 指で隠れないよう、ピースを指の少し上に浮かせる
+  const lift = e.pointerType === 'mouse' ? ph / 2 : ph + 30;
+  drag = { idx, piece, srcEl, pw, ph, lift, cell, gap, target: null };
+  srcEl.classList.add('dragging-src');
+  moveDrag(e);
+  window.addEventListener('pointermove', moveDrag);
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+}
+
+function moveDrag(e) {
+  if (!drag) return;
+  const x = e.clientX - drag.pw / 2;
+  const y = e.clientY - drag.lift;
+  floatEl.style.transform = `translate(${x}px, ${y}px)`;
+
+  const first = cells[0][0].getBoundingClientRect();
+  const step = drag.cell + drag.gap;
+  const c0 = Math.round((x - first.left) / step);
+  const r0 = Math.round((y - first.top) / step);
+  const key = r0 + ',' + c0;
+  if (drag.lastKey === key) return;
+  drag.lastKey = key;
+  renderBoard();
+  if (canPlace(drag.piece.shape, r0, c0)) {
+    drag.target = [r0, c0];
+    drag.piece.shape.forEach(([r, c]) => {
+      const d = cells[r0 + r][c0 + c];
+      d.classList.add('ghost'); d.style.setProperty('--c', drag.piece.color);
+    });
+    const { rows, cols } = linesAfter(drag.piece.shape, r0, c0);
+    rows.forEach(R => cells[R].forEach(d => d.classList.add('will-clear')));
+    cols.forEach(C => cells.forEach(row => row[C].classList.add('will-clear')));
+  } else {
+    drag.target = null;
+  }
+}
+
+function endDrag() {
+  if (!drag) return;
+  window.removeEventListener('pointermove', moveDrag);
+  window.removeEventListener('pointerup', endDrag);
+  window.removeEventListener('pointercancel', endDrag);
+  floatEl.style.display = 'none';
+  const d = drag;
+  drag = null;
+  d.srcEl.classList.remove('dragging-src');
+  if (d.target) place(d.idx, d.target[0], d.target[1]);
+  else renderBoard();
+}
+
+// ---------- 配置と得点 ----------
+function addScore(n) {
+  score += n;
+  scoreEl.textContent = score;
+  scoreEl.classList.add('bump');
+  setTimeout(() => scoreEl.classList.remove('bump'), 150);
+}
+
+function popup(html) {
+  const p = document.createElement('div');
+  p.className = 'popup';
+  p.innerHTML = html;
+  document.getElementById('board-wrap').appendChild(p);
+  setTimeout(() => p.remove(), 1000);
+}
+
+const PRAISE = ['', 'ナイス！', 'グレート！', 'すごい！', 'アメイジング！', 'パーフェクト！'];
+
+function place(idx, r0, c0) {
+  const { shape, color } = pieces[idx];
+  const { rows, cols } = linesAfter(shape, r0, c0);
+  shape.forEach(([r, c]) => { grid[r0 + r][c0 + c] = color; });
+  pieces[idx] = null;
+  addScore(shape.length);
+  renderBoard();
+
+  const lines = rows.length + cols.length;
+  if (lines > 0) {
+    combo++;
+    movesSinceClear = 0;
+    const toClear = new Set();
+    rows.forEach(R => { for (let C = 0; C < N; C++) toClear.add(R * N + C); });
+    cols.forEach(C => { for (let R = 0; R < N; R++) toClear.add(R * N + C); });
+    toClear.forEach(k => cells[Math.floor(k / N)][k % N].classList.add('clearing'));
+    toClear.forEach(k => { grid[Math.floor(k / N)][k % N] = null; });
+    const gained = lines * lines * 10 * combo;
+    addScore(gained);
+    const word = PRAISE[Math.min(lines, PRAISE.length - 1)];
+    popup(`${word}<small>+${gained}${combo > 1 ? `　コンボ×${combo}` : ''}</small>`);
+    setTimeout(renderBoard, 350);
+  } else {
+    movesSinceClear++;
+    if (movesSinceClear >= 3) combo = 0;
+  }
+
+  if (pieces.every(p => !p)) pieces = newSet();
+  renderTray();
+  if (pieces.every(p => !p || !fitsAnywhere(p.shape))) setTimeout(gameOver, 600);
+}
+
+function gameOver() {
+  const isBest = score > best;
+  if (isBest) { best = score; localStorage.setItem('pitablo-best', best); }
+  bestEl.textContent = best;
+  document.getElementById('final').textContent = score;
+  document.getElementById('newbest').textContent = isBest && score > 0 ? '★ ベストこうしん！ ★' : '';
+  document.getElementById('over').classList.add('show');
+}
+
+function newGame() {
+  grid = Array.from({ length: N }, () => Array(N).fill(null));
+  score = 0; combo = 0; movesSinceClear = 0;
+  scoreEl.textContent = 0;
+  bestEl.textContent = best;
+  document.getElementById('over').classList.remove('show');
+  buildBoard();
+  renderBoard();
+  pieces = newSet();
+  renderTray();
+}
+
+document.getElementById('retry').addEventListener('click', newGame);
+document.getElementById('restartMini').addEventListener('click', () => {
+  if (score === 0 || confirm('さいしょから やりなおす？')) newGame();
+});
+
+newGame();
+</script>
+</body>
+</html>
