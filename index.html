@@ -26,7 +26,8 @@
     overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
   }
   header {
-    width: calc(var(--cell) * 8 + var(--gap) * 9 + 20px);
+    width: max(calc(var(--cell) * 8 + var(--gap) * 9 + 20px), min(100vw - 12px, 370px));
+    white-space: nowrap; gap: 8px;
     display: flex; justify-content: space-between; align-items: flex-end;
     padding: 18px 4px 10px;
   }
@@ -59,6 +60,13 @@
   .cell.ghost { background: var(--c); opacity: .45; }
   .cell.will-clear { filter: brightness(1.35); box-shadow: 0 0 0 2px #fff inset; }
   .cell.clearing { animation: pop .35s ease-out forwards; }
+  #board-wrap.shake { animation: shake .45s cubic-bezier(.36,.07,.19,.97); }
+  @keyframes shake {
+    10%, 90% { transform: translate(calc(var(--amp) * -.3), calc(var(--amp) * .2)); }
+    20%, 80% { transform: translate(calc(var(--amp) * .6), calc(var(--amp) * -.4)); }
+    30%, 50%, 70% { transform: translate(calc(var(--amp) * -1), calc(var(--amp) * .6)); }
+    40%, 60% { transform: translate(var(--amp), calc(var(--amp) * -.8)); }
+  }
   @keyframes pop {
     0% { transform: scale(1); }
     40% { transform: scale(1.15); filter: brightness(1.8); }
@@ -117,12 +125,18 @@
     font-size: 12px; padding: 6px 14px; margin: 0 0 0 8px; box-shadow: 0 3px 0 #d65a3c;
     vertical-align: middle;
   }
+  .sound-btn {
+    font-size: 16px; padding: 4px 10px; margin: 0 0 0 6px; background: #fff; color: var(--ink);
+    box-shadow: 0 3px 0 #b9b5c4; vertical-align: middle;
+  }
+  .sound-btn:active { box-shadow: 0 1px 0 #b9b5c4; }
+  .sound-btn.off { opacity: .4; text-decoration: line-through; }
 </style>
 </head>
 <body>
   <header>
     <div class="title">ピタ<span>ブロ</span></div>
-    <div class="best">ベスト <b id="best">0</b><button class="restart-mini" id="restartMini">やりなおす</button></div>
+    <div class="best">ベスト <b id="best">0</b><button class="restart-mini" id="restartMini">やりなおす</button><button class="sound-btn" id="soundBtn" aria-label="こうかおん">🔊</button><button class="sound-btn" id="bgmBtn" aria-label="BGM">🎵</button></div>
   </header>
   <div id="score">0</div>
   <div id="board-wrap"><div id="board"></div></div>
@@ -261,6 +275,217 @@ function renderTray() {
   });
 }
 
+// ---------- 効果音とBGM（Web Audio で合成。音声ファイルは使わない） ----------
+const Sound = (() => {
+  let ctx = null, sfxBus, bgmBus, noiseBuf, distCurve;
+  let muted = localStorage.getItem('pitablo-muted') === '1';
+  let bgmOn = localStorage.getItem('pitablo-bgm') !== '0';
+
+  function unlock() {
+    if (!ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      ctx = new AC();
+      // 音が重なっても割れないよう、最後にリミッター（コンプレッサー）を通す
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -10; limiter.knee.value = 6; limiter.ratio.value = 12;
+      limiter.attack.value = 0.003; limiter.release.value = 0.2;
+      limiter.connect(ctx.destination);
+      sfxBus = ctx.createGain(); sfxBus.gain.value = 0.9; sfxBus.connect(limiter);
+      bgmBus = ctx.createGain(); bgmBus.gain.value = 0.32; bgmBus.connect(limiter);
+      // 爆発やドラムに使うノイズ（ザーッという音）を1秒ぶん作っておく
+      noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      // 音をわざと歪ませて迫力を出すためのカーブ
+      distCurve = new Float32Array(1024);
+      for (let i = 0; i < 1024; i++) { const x = i / 512 - 1; distCurve[i] = Math.tanh(x * 4); }
+    }
+    if (ctx.state === 'suspended') ctx.resume();
+    if (bgmOn) Bgm.start();
+  }
+  const running = () => ctx && ctx.state === 'running';
+  const ready = () => !muted && running();
+
+  function env(g, t, vol, attack, dur) {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  }
+  // 音程のある音
+  function tone(freq, t, dur, { type = 'sine', vol = 0.2, slideTo = null, out = sfxBus, attack = 0.005 } = {}) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    env(g, t, vol, attack, dur);
+    o.connect(g).connect(out);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  // ノイズにフィルターをかけた音（爆発・シンバル・スネアなど）
+  function noise(t, dur, { vol = 0.3, type = 'lowpass', from = 3000, to = 100, q = 0.7, out = sfxBus, attack = 0.003, dist = false } = {}) {
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = noiseBuf; src.loop = true;
+    f.type = type; f.Q.value = q;
+    f.frequency.setValueAtTime(from, t);
+    f.frequency.exponentialRampToValueAtTime(to, t + dur);
+    env(g, t, vol, attack, dur);
+    let node = src.connect(f);
+    if (dist) { const ws = ctx.createWaveShaper(); ws.curve = distCurve; node = node.connect(ws); }
+    node.connect(g).connect(out);
+    src.start(t); src.stop(t + dur + 0.05);
+  }
+  // 左右の位置を決める（-1 左 〜 1 右）
+  function panTo(pan) {
+    if (!ctx.createStereoPanner || !pan) return sfxBus;
+    const p = ctx.createStereoPanner(); p.pan.value = pan; p.connect(sfxBus); return p;
+  }
+  // 爆発1発。size が大きいほど大きく・長く・重い
+  function boom(t, size, pan = 0) {
+    const out = panTo(pan);
+    const dur = 0.9 + size * 0.15;
+    noise(t, 0.09, { vol: 0.7, type: 'highpass', from: 1200, to: 600, dist: true, out });           // ① バシッ！という破裂
+    noise(t, dur, { vol: 0.75, from: 7000, to: 70, dist: true, attack: 0.002, out });              // ② ドカーンの本体（歪ませて迫力）
+    tone(95, t, 0.8 + size * 0.1, { vol: 1.0, slideTo: 22, out });                                 // ③ おなかに響く超低音
+    tone(240, t, 0.22, { type: 'triangle', vol: 0.45, slideTo: 50, out });                         // ④ ボンッという芯
+    noise(t + 0.06, 1.6 + size * 0.25, { vol: 0.4, from: 500, to: 35, attack: 0.08, dist: true, out }); // ⑤ ゴロゴロ…という余韻
+    // 爆発のあいだだけBGMを小さくして、爆発を目立たせる
+    if (bgmBus) {
+      const g = bgmBus.gain;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.linearRampToValueAtTime(0.06, t + 0.03);
+      g.linearRampToValueAtTime(Bgm.playing ? 0.32 : 0.0001, t + 1.0);
+    }
+  }
+
+  // ---------- BGM ----------
+  // テンポ 132 のロック風ループ。Em → C → D → B の4小節をくり返す
+  const Bgm = (() => {
+    const BPM = 132, STEP = 60 / BPM / 4;              // 16分音符の長さ
+    const midi = n => 440 * Math.pow(2, (n - 69) / 12);
+    const ROOTS = [40, 36, 38, 35];                    // E2, C2, D2, B1
+    // 主旋律（-1 は休み）。E マイナーペンタトニック
+    const LEAD = [
+      [64, -1, 67, -1, 69, -1, 67, 64, -1, -1, 62, -1, 64, -1, -1, -1],
+      [67, -1, 69, -1, 72, -1, 71, 69, -1, -1, 67, -1, 64, -1, -1, -1],
+      [69, -1, 71, -1, 74, -1, 72, 71, -1, -1, 69, -1, 67, -1, 69, -1],
+      [71, -1, -1, -1, 66, -1, 68, -1, 71, -1, 75, -1, 74, -1, 71, -1],
+    ];
+    let timer = null, nextTime = 0, step = 0;
+
+    function playStep(i, t) {
+      const bar = Math.floor(i / 16) % 4, s = i % 16, loop = Math.floor(i / 64);
+      const root = ROOTS[bar];
+      // ドラム
+      if (s % 8 === 0 || s === 10) tone(150, t, 0.16, { vol: 0.9, slideTo: 40, out: bgmBus });           // キック
+      if (s === 4 || s === 12) { noise(t, 0.14, { vol: 0.35, type: 'bandpass', from: 1800, to: 1200, q: 0.8, out: bgmBus });
+                                 tone(190, t, 0.08, { vol: 0.2, out: bgmBus }); }                           // スネア
+      if (s % 2 === 0) noise(t, 0.035, { vol: s % 4 === 2 ? 0.14 : 0.07, type: 'highpass', from: 7000, to: 6000, out: bgmBus }); // ハイハット
+      // ベース（8分でズンズン）
+      if (s % 2 === 0) tone(midi(root + (s % 8 === 6 ? 12 : 0)), t, STEP * 1.8, { type: 'sawtooth', vol: 0.22, out: bgmBus });
+      // パワーコード（小節の頭）
+      if (s === 0) [0, 7, 12].forEach(n => tone(midi(root + 24 + n), t, STEP * 14, { type: 'square', vol: 0.035, out: bgmBus, attack: 0.02 }));
+      // 主旋律は2周目から（1周目はリズムだけで始まる）
+      if (loop % 4 !== 0) {
+        const n = LEAD[bar][s];
+        if (n > 0) tone(midi(n), t, STEP * 1.9, { type: 'square', vol: 0.06, out: bgmBus });
+      }
+    }
+    function tick() {
+      while (nextTime < ctx.currentTime + 0.15) { playStep(step, nextTime); step++; nextTime += STEP; }
+    }
+    return {
+      start() {
+        if (timer || !running()) return;
+        bgmBus.gain.cancelScheduledValues(ctx.currentTime);
+        bgmBus.gain.setValueAtTime(0.32, ctx.currentTime);
+        step = 0; nextTime = ctx.currentTime + 0.05;
+        timer = setInterval(tick, 25); tick();
+      },
+      stop() {
+        if (!timer) return;
+        clearInterval(timer); timer = null;
+        bgmBus.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.05);
+      },
+      get playing() { return !!timer; },
+    };
+  })();
+
+  // 別のアプリに切りかえたら止めて、もどってきたら再開
+  document.addEventListener('visibilitychange', () => {
+    if (!ctx) return;
+    if (document.hidden) { Bgm.stop(); ctx.suspend(); }
+    else ctx.resume().then(() => { if (bgmOn) Bgm.start(); });
+  });
+
+  return {
+    unlock, Bgm,
+    get muted() { return muted; },
+    get bgmOn() { return bgmOn; },
+    toggle() { muted = !muted; localStorage.setItem('pitablo-muted', muted ? '1' : '0'); unlock(); return muted; },
+    toggleBgm() {
+      bgmOn = !bgmOn; localStorage.setItem('pitablo-bgm', bgmOn ? '1' : '0');
+      if (bgmOn) unlock(); else if (ctx) Bgm.stop();
+      return bgmOn;
+    },
+    // ブロックを置いた「ガシャン」
+    place() {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      tone(180, t, 0.1, { vol: 0.5, slideTo: 60 });
+      noise(t, 0.07, { vol: 0.18, type: 'bandpass', from: 2500, to: 900, q: 1.5 });
+    },
+    // 列が消えたときの爆発。コンボが続くほど、チャージ音が高く・爆発が大きく・連発になる
+    clear(lines, combo) {
+      if (!ready()) return;
+      const t = ctx.currentTime;
+      const c = Math.min(combo, 10);
+      // チャージ音「ギュイン」：コンボごとに高くなる
+      const from = 200 * Math.pow(2, (c - 1) / 4);
+      tone(from, t, 0.12, { type: 'sawtooth', vol: 0.12, slideTo: from * 3 });
+      const size = lines + (c - 1) * 0.7;
+      boom(t + 0.1, size);                                       // 1発目（まん中）
+      if (combo >= 3) boom(t + 0.26, size * 0.8, -0.6);           // コンボ3〜：2連発（左）
+      if (combo >= 5) {                                           // コンボ5〜：3連発＋ゴゴゴという地鳴り
+        boom(t + 0.42, size * 0.9, 0.6);                          // 3発目（右）
+        noise(t + 0.1, 1.4, { vol: 0.3, from: 400, to: 40, attack: 0.2, dist: true });
+      }
+      if (combo >= 8) {                                           // コンボ8〜：シンバルとパワーコードでとどめ
+        noise(t + 0.55, 1.2, { vol: 0.2, type: 'highpass', from: 5000, to: 3000 });
+        [82.4, 123.5, 164.8].forEach(f => tone(f, t + 0.55, 1.0, { type: 'sawtooth', vol: 0.12 }));
+      }
+    },
+    // コンボがとぎれた「シュン…」
+    comboBreak() {
+      if (!ready()) return;
+      tone(600, ctx.currentTime, 0.25, { type: 'square', vol: 0.06, slideTo: 150 });
+    },
+    gameOver() {
+      if (!running()) return;
+      Bgm.stop();
+      if (muted) return;
+      const t = ctx.currentTime;
+      boom(t, 4);
+      [329.6, 293.7, 246.9, 164.8].forEach((f, i) => tone(f, t + 0.3 + i * 0.22, 0.4, { type: 'sawtooth', vol: 0.08 }));
+    },
+    restart() { if (bgmOn && running() && !Bgm.playing) Bgm.start(); },
+  };
+})();
+
+// iPad/iPhone では、最初に画面をさわったときに音を出せるようにする必要がある
+window.addEventListener('pointerdown', () => Sound.unlock());
+const soundBtn = document.getElementById('soundBtn');
+const bgmBtn = document.getElementById('bgmBtn');
+function renderSoundBtns() {
+  soundBtn.textContent = Sound.muted ? '🔇' : '🔊';
+  bgmBtn.textContent = '🎵';
+  bgmBtn.classList.toggle('off', !Sound.bgmOn);
+}
+soundBtn.addEventListener('click', () => { Sound.toggle(); renderSoundBtns(); });
+bgmBtn.addEventListener('click', () => { Sound.toggleBgm(); renderSoundBtns(); });
+renderSoundBtns();
+
 // ---------- ドラッグ ----------
 let drag = null;
 
@@ -341,6 +566,14 @@ function popup(html) {
   setTimeout(() => p.remove(), 1000);
 }
 
+// 爆発に合わせて盤面をゆらす（amp: ゆれの大きさ px）
+function shake(amp) {
+  const el = document.getElementById('board-wrap');
+  el.style.setProperty('--amp', amp + 'px');
+  el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake');
+  setTimeout(() => el.classList.remove('shake'), 500);
+}
+
 const PRAISE = ['', 'ナイス！', 'グレート！', 'すごい！', 'アメイジング！', 'パーフェクト！'];
 
 function place(idx, r0, c0) {
@@ -350,6 +583,7 @@ function place(idx, r0, c0) {
   pieces[idx] = null;
   addScore(shape.length);
   renderBoard();
+  Sound.place();
 
   const lines = rows.length + cols.length;
   if (lines > 0) {
@@ -365,9 +599,14 @@ function place(idx, r0, c0) {
     const word = PRAISE[Math.min(lines, PRAISE.length - 1)];
     popup(`${word}<small>+${gained}${combo > 1 ? `　コンボ×${combo}` : ''}</small>`);
     setTimeout(renderBoard, 350);
+    Sound.clear(lines, combo);
+    shake(Math.min(3 + lines * 2 + combo * 1.5, 14));
   } else {
     movesSinceClear++;
-    if (movesSinceClear >= 3) combo = 0;
+    if (movesSinceClear >= 3) {
+      if (combo >= 2) Sound.comboBreak();
+      combo = 0;
+    }
   }
 
   if (pieces.every(p => !p)) pieces = newSet();
@@ -382,6 +621,7 @@ function gameOver() {
   document.getElementById('final').textContent = score;
   document.getElementById('newbest').textContent = isBest && score > 0 ? '★ ベストこうしん！ ★' : '';
   document.getElementById('over').classList.add('show');
+  Sound.gameOver();
 }
 
 function newGame() {
@@ -394,6 +634,7 @@ function newGame() {
   renderBoard();
   pieces = newSet();
   renderTray();
+  Sound.restart();
 }
 
 document.getElementById('retry').addEventListener('click', newGame);
